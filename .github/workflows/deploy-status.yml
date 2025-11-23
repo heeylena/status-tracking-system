@@ -1,0 +1,74 @@
+name: Deploy status.img4layout.com
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    name: Build and deploy to Hetzner (status.img4layout.com)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure SSH
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.HETZNER_SSH_KEY }}" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          ssh-keyscan -p ${{ secrets.HETZNER_SSH_PORT }} ${{ secrets.HETZNER_HOST }} >> ~/.ssh/known_hosts
+
+      - name: Sync repo to server
+        env:
+          SSH_CMD: ssh -i ~/.ssh/id_rsa -p ${{ secrets.HETZNER_SSH_PORT }}
+        run: |
+          rsync -az --delete \
+            --exclude '.git' \
+            --exclude '.github' \
+            --exclude 'node_modules' \
+            --exclude '*.log' \
+            -e "${SSH_CMD} -o StrictHostKeyChecking=no" \
+            ./ ${{ secrets.HETZNER_USER }}@${{ secrets.HETZNER_HOST }}:/var/www/status.img4layout.com
+
+      - name: Install backend deps, run migrations, build frontend and restart services
+        run: |
+          ssh -i ~/.ssh/id_rsa -p ${{ secrets.HETZNER_SSH_PORT }} -o StrictHostKeyChecking=no \
+            ${{ secrets.HETZNER_USER }}@${{ secrets.HETZNER_HOST }} << 'EOF'
+          set -euo pipefail
+
+          APP_ROOT=/var/www/status.img4layout.com
+
+          echo "[BACKEND] Creating venv (if missing) and installing dependencies..."
+          cd "$APP_ROOT/backend"
+          if [ ! -d ".venv" ]; then
+            python3 -m venv .venv
+          fi
+          source .venv/bin/activate
+          pip install --upgrade pip
+          pip install -r requirements.txt
+          python manage.py migrate --noinput
+          deactivate
+
+          echo "[FRONTEND] Installing dependencies and building..."
+          cd "$APP_ROOT/frontend"
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+          npm run build
+
+          echo "[FRONTEND] Syncing built assets to html root..."
+          mkdir -p "$APP_ROOT/html"
+          rsync -a --delete dist/ "$APP_ROOT/html/"
+
+          echo "[SERVICES] Restarting backend and reloading nginx..."
+          systemctl restart status-backend
+          systemctl reload nginx || true
+
+          echo "[DONE] Deploy completed successfully."
+          EOF
