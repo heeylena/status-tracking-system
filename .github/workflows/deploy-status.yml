@@ -31,6 +31,9 @@ jobs:
             --exclude '.github' \
             --exclude 'node_modules' \
             --exclude '*.log' \
+            --exclude 'backend/.env' \
+            --exclude 'backend/.venv' \
+            --exclude 'html' \
             -e "${SSH_CMD} -o StrictHostKeyChecking=no" \
             ./ ${{ secrets.HETZNER_USER }}@${{ secrets.HETZNER_HOST }}:/var/www/status.img4layout.com
 
